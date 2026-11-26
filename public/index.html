@@ -101,6 +101,15 @@
     .cat-item.post { border-color: rgba(124,58,237,.35); }
     .cat-item.post.active { background: #7c3aed; border-color: #7c3aed; color: #fff; }
     .cat-item.post.active .cnt { background: rgba(255,255,255,.25); color: #fff; }
+    .cat-item.post2 { border-color: rgba(234,88,12,.4); }
+    .cat-item.post2.active { background: #ea580c; border-color: #ea580c; color: #fff; }
+    .cat-item.post2.active .cnt { background: rgba(255,255,255,.25); color: #fff; }
+    .cat-item.post2 .cnt { background: #ffedd5; color: #9a3412; }
+    .badge-2llamado { background: #ea580c; color: #fff; }
+    .badge-2llamado-off { background: #e2e8f0; color: #475569; }
+    .aviso-2llamado { margin: 8px 0 2px; padding: 8px 10px; border-radius: 8px; background: #fff7ed; border: 1px solid #fdba74; color: #9a3412; font-size: 12px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .btn-2post { font-size: 11px; font-weight: 600; height: 26px; padding: 0 10px; border-radius: 6px; border: 1px solid #ea580c; background: #fff; color: #ea580c; cursor: pointer; margin-left: auto; }
+    .btn-2post.active { background: #ea580c; color: #fff; }
     .btn-post { font-size: 11px; font-weight: 600; height: 30px; padding: 0 11px; border-radius: var(--rs); border: 1px solid #7c3aed; background: #fff; color: #7c3aed; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; flex-shrink: 0; }
     .btn-post:hover { background: #f5f3ff; }
     .btn-post.active { background: #7c3aed; color: #fff; }
@@ -195,6 +204,11 @@
           <i class="ti ti-clipboard-check" style="font-size:15px;flex-shrink:0"></i>
           <span class="name">Postuladas</span>
           <span class="cnt" id="post-cnt" style="display:none">0</span>
+        </div>
+        <div class="cat-item post2" id="post2-item" onclick="selPost2()" style="margin-top:3px">
+          <i class="ti ti-repeat" style="font-size:15px;flex-shrink:0"></i>
+          <span class="name">2° llamado abierto</span>
+          <span class="cnt" id="post2-cnt" style="display:none">0</span>
         </div>
       </div>
       <hr class="divider" />
@@ -404,6 +418,58 @@ function togglePostulada(codigo, e) {
   renderVisible();
 }
 
+// ---- Segundo llamado de las postuladas ----
+// Una compra ágil postulada puede pasar a "segundo llamado": el primero queda inadmisible y solo
+// vale postular en el segundo. Se revisa el detalle de cada postulada vigente para detectarlo.
+const ESTADOS_FINALES = ['desierta', 'cancelada', 'revocada', 'suspendida', 'proveedor_seleccionado', 'oc_emitida'];
+
+function esSegundoLlamadoAbierto(p) {
+  return !!p && p._tipo !== 'lic'
+    && p.convocatoria?.estado_convocatoria === 2
+    && (p.estado?.codigo || '') === 'publicada'
+    && !p._segundoPostulado
+    && (p._resultado || 'pendiente') !== 'ganada';
+}
+
+function toggleSegundoPostulado(codigo) {
+  const p = postuladas.find(x => x.codigo === codigo);
+  if (!p) return;
+  p._segundoPostulado = !p._segundoPostulado;
+  savePostuladas();
+  renderPostCount(); updateScope(); renderVisible();
+}
+
+let refrescoPostEn = 0, refrescandoPost = false;
+async function refrescarPostuladas() {
+  if (refrescandoPost || Date.now() - refrescoPostEn < 120000) return; // como mucho cada 2 min
+  const limite = Date.now() - 10 * 86400000;
+  const candidatas = postuladas.filter(p =>
+    p._tipo !== 'lic'
+    && !ESTADOS_FINALES.includes(p.estado?.codigo || '')
+    && (p._resultado || 'pendiente') !== 'ganada'
+    && new Date(p.fechas?.fecha_cierre || 0).getTime() > limite);
+  if (!candidatas.length) return;
+  refrescandoPost = true; refrescoPostEn = Date.now();
+  let cambio = false;
+  await pLimitAll(candidatas, 3, async (p) => {
+    try {
+      const res = await fetch(`/api/compra-agil-detalle?codigo=${encodeURIComponent(p.codigo)}`);
+      if (!res.ok) return;
+      const d = (await res.json())?.payload;
+      if (!d || !d.convocatoria) return;
+      const antes = JSON.stringify([p.convocatoria?.estado_convocatoria, p.estado?.codigo, p.fechas?.fecha_cierre]);
+      p.convocatoria = d.convocatoria;
+      if (d.estado) p.estado = d.estado;
+      p.fechas = { ...(p.fechas || {}), fecha_cierre: d.fechas?.fecha_cierre || p.fechas?.fecha_cierre };
+      if (antes !== JSON.stringify([p.convocatoria?.estado_convocatoria, p.estado?.codigo, p.fechas?.fecha_cierre])) cambio = true;
+    } catch (e) { /* se reintenta la próxima vez */ }
+  });
+  refrescandoPost = false;
+  if (cambio) savePostuladas();
+  renderPostCount();
+  if (activeCat === 'post' || activeCat === 'post2') { updateScope(); renderVisible(); }
+}
+
 function setPostResultado(codigo, valor) {
   const p = postuladas.find(x => x.codigo === codigo);
   if (!p) return;
@@ -546,7 +612,8 @@ function selAll() { activeCat = null; renderAll(); updateScope(); renderVisible(
 
 function selOpp() { activeCat = (activeCat === 'opp') ? null : 'opp'; renderAll(); updateScope(); renderVisible(); }
 
-function selPost() { activeCat = (activeCat === 'post') ? null : 'post'; renderAll(); updateScope(); renderVisible(); }
+function selPost() { activeCat = (activeCat === 'post') ? null : 'post'; renderAll(); updateScope(); renderVisible(); refrescarPostuladas(); }
+function selPost2() { activeCat = (activeCat === 'post2') ? null : 'post2'; renderAll(); updateScope(); renderVisible(); refrescarPostuladas(); }
 
 function addSub() {
   if (typeof activeCat !== 'number') return;
@@ -592,6 +659,11 @@ function renderPostCount() {
   }
   const postEl = document.getElementById('post-item');
   if (postEl) postEl.classList.toggle('active', activeCat === 'post');
+  const n2 = postuladas.filter(esSegundoLlamadoAbierto).length;
+  const c2 = document.getElementById('post2-cnt');
+  if (c2) { c2.style.display = n2 ? '' : 'none'; c2.textContent = n2; }
+  const p2 = document.getElementById('post2-item');
+  if (p2) p2.classList.toggle('active', activeCat === 'post2');
 }
 
 function renderCatList() {
@@ -659,6 +731,10 @@ function updateScope() {
   } else if (activeCat === 'post') {
     bar.innerHTML = `<i class="ti ti-clipboard-check" style="font-size:14px;flex-shrink:0"></i>
       <span class="chip chip-post">Postuladas</span> · ${postuladas.length} cotización${postuladas.length !== 1 ? 'es' : ''}`;
+  } else if (activeCat === 'post2') {
+    const n2 = postuladas.filter(esSegundoLlamadoAbierto).length;
+    bar.innerHTML = `<i class="ti ti-repeat" style="font-size:14px;flex-shrink:0"></i>
+      <span class="chip chip-post">2° llamado abierto</span> · ${n2} postulada${n2 !== 1 ? 's' : ''} con segundo llamado vigente (el primero ya no vale)`;
   } else if (activeCat === null) {
     bar.innerHTML = `${src} <i class="ti ti-layout-grid" style="font-size:14px;flex-shrink:0"></i>
       <span class="chip chip-all">Todas las categorías</span> · mayor monto primero`;
@@ -809,9 +885,6 @@ function renderCard(item) {
         <button class="btn-star${marcada ? ' active' : ''}" onclick="toggleOpp('${codigo.replace(/'/g,"\\'")}', event)" title="${marcada ? 'Quitar de Oportunidades' : 'Marcar como oportunidad'}">
           <i class="ti ${marcada ? 'ti-star-filled' : 'ti-star'}"></i>
         </button>
-        <button class="btn-post${postulada ? ' active' : ''}" onclick="togglePostulada('${codigo.replace(/'/g,"\\'")}', event)" title="${postulada ? 'Quitar de Postuladas' : 'Marcar como postulada'}">
-          <i class="ti ti-clipboard-check" style="font-size:13px"></i> ${postulada ? 'Postulada ✓' : 'Postulada'}
-        </button>
         <a class="link-ver" href="${url}" target="_blank" rel="noopener" onclick="marcarVisto('${codigo.replace(/'/g,"\\'")}')">
           <i class="ti ti-external-link" style="font-size:13px"></i> Ver
         </a>
@@ -835,12 +908,22 @@ function renderPostuladaCard(item) {
                  : res === 'perdida' ? ['badge-res-perd','Perdida']
                  : ['badge-res-pend','Pendiente'];
   const cod = codigo.replace(/'/g,"\\'");
+  const seg2 = esSegundoLlamadoAbierto(item);
+  const enSeg = item._tipo !== 'lic' && item.convocatoria?.estado_convocatoria === 2;
+  const badge2 = seg2 ? '<span class="badge badge-2llamado">2° llamado abierto</span>'
+               : (enSeg ? '<span class="badge badge-2llamado-off">2° llamado</span>' : '');
+  const aviso2 = seg2 ? `<div class="aviso-2llamado">
+      <i class="ti ti-alert-triangle" style="font-size:14px"></i>
+      <span>El 1er llamado quedó inadmisible: solo vale postular en este <strong>2° llamado</strong> (cierra ${fecha.text}).</span>
+      <button class="btn-2post${item._segundoPostulado ? ' active' : ''}" onclick="toggleSegundoPostulado('${cod}')">${item._segundoPostulado ? '2° postulado ✓' : 'Ya postulé al 2°'}</button>
+    </div>` : '';
   return `<div class="card">
     <div class="card-top">
       <div class="card-title">${nombre}</div>
+      ${badge2}
       <span class="badge ${resBadge[0]}">${resBadge[1]}</span>
       ${badgeEstado(estado)}
-    </div>
+    </div>${aviso2}
     <div class="card-grid">
       <div class="field"><div class="flbl">Organismo</div><div class="fval">${org}</div></div>
       <div class="field"><div class="flbl">Monto estimado</div><div class="fval monto">${monto}</div></div>
@@ -882,6 +965,9 @@ function renderVisible() {
     vis = oportunidades;
   } else if (activeCat === 'post') {
     vis = postuladas;
+  } else if (activeCat === 'post2') {
+    vis = postuladas.filter(esSegundoLlamadoAbierto)
+      .sort((a, b) => new Date(a.fechas?.fecha_cierre || 0) - new Date(b.fechas?.fecha_cierre || 0)); // el que cierra antes, primero
   } else {
     const base = currentResults();
     if (typeof activeCat === 'number') {
@@ -902,8 +988,10 @@ function renderVisible() {
     let msg;
     if (activeCat === 'opp') {
       msg = 'Aún no has marcado ninguna oportunidad. Usa la estrella en cada resultado para guardarla aquí.';
+    } else if (activeCat === 'post2') {
+      msg = 'Ninguna de tus postuladas tiene un segundo llamado abierto por ahora. Se revisan solas al abrir la página y al entrar aquí.';
     } else if (activeCat === 'post') {
-      msg = 'Aún no has marcado cotizaciones como postuladas. Usa el botón "Postulada" en cada resultado.';
+      msg = 'Aún no hay postuladas. Cada cotización que descargues con COT AMK o COT EMC se agrega aquí automáticamente.';
     } else if (fuente === 'lic' && !licBuscada) {
       msg = 'Presiona "Buscar licitaciones" para buscar tus categorías en licitaciones públicas.';
     } else {
@@ -914,15 +1002,16 @@ function renderVisible() {
   }
   const sortLabel = activeCat === 'opp' ? 'Guardadas'
                   : activeCat === 'post' ? 'Postuladas'
+                  : activeCat === 'post2' ? 'Cierra antes, primero'
                   : 'Más reciente primero';
-  const cardFn = activeCat === 'post' ? renderPostuladaCard : renderCard;
+  const cardFn = (activeCat === 'post' || activeCat === 'post2') ? renderPostuladaCard : renderCard;
   el.innerHTML =
     `<div class="results-meta">
       <span class="results-count">${vis.length} resultado${vis.length !== 1 ? 's' : ''}</span>
       <span class="sort-lbl"><i class="ti ti-arrow-down" style="font-size:11px"></i> ${sortLabel}</span>
     </div>` +
     vis.map(cardFn).join('');
-  if (fuente !== 'lic' && activeCat !== 'post') cargarCantidades(vis);
+  if (fuente !== 'lic' && activeCat !== 'post' && activeCat !== 'post2') cargarCantidades(vis);
 }
 
 let barridoId = 0; // la última búsqueda iniciada manda: cancela a la anterior si seguía en curso
@@ -1173,8 +1262,29 @@ async function buscarLicitaciones() {
 
 // --- Cotización AMK (Excel a partir de la plantilla de Andes Medikeep) ---
 
-function generarCotizacion(codigo, tipo, e, formato) {
+// Al descargar una cotización (COT AMK / COT EMC) se asume que estás postulando: la compra
+// se agrega sola a "Postuladas" (si ya estaba, no se toca ni se desmarca).
+async function marcarPostuladaAuto(codigo) {
+  if (isPostulada(codigo)) return;
+  const item = currentResults().find(r => r.codigo === codigo)
+            || allResults.find(r => r.codigo === codigo)
+            || allResultsLic.find(r => r.codigo === codigo)
+            || oportunidades.find(r => r.codigo === codigo);
+  if (!item) return;
+  postuladas.unshift({
+    ...item,
+    _postuladaAt: new Date().toISOString(),
+    _resultado: 'pendiente',
+    _precioOfertado: '',
+    _precioGanador: '',
+  });
+  renderPostCount();
+  try { await savePostuladas(); } catch (err) {}
+}
+
+async function generarCotizacion(codigo, tipo, e, formato) {
   if (e) e.stopPropagation();
+  await marcarPostuladaAuto(codigo);
   let url = `/api/cotizacion?codigo=${encodeURIComponent(codigo)}&tipo=${encodeURIComponent(tipo || 'ca')}`;
   if (formato) url += `&formato=${encodeURIComponent(formato)}`;
   const a = document.createElement('a');
@@ -1348,6 +1458,7 @@ loadStorage().then(() => {
   renderAll();
   updateScope();
   buscarTodo();
+  refrescarPostuladas();
 });
 </script>
 </body>
