@@ -698,6 +698,71 @@ function badgeEstado(e) {
 
 function catFor(kw) { const c = cats.find(c => c.words.includes(kw)); return c ? c.name : kw; }
 
+// ---- Cantidad de ítems y unidades pedidas (se muestra en cada tarjeta) ----
+// La búsqueda de Compra Ágil no trae las cantidades; están en el detalle de cada compra.
+// Se piden en segundo plano (pocas a la vez) y se guardan en este navegador, porque no cambian.
+const QTY_KEY = 'qty_ca_v1';
+let qtyCache = {};
+try { qtyCache = JSON.parse(localStorage.getItem(QTY_KEY) || '{}') || {}; } catch (e) { qtyCache = {}; }
+function guardarQtyCache() {
+  try {
+    const ks = Object.keys(qtyCache);
+    if (ks.length > 3000) ks.slice(0, ks.length - 3000).forEach(k => delete qtyCache[k]);
+    localStorage.setItem(QTY_KEY, JSON.stringify(qtyCache));
+  } catch (e) {}
+}
+function fmtNum(n) { return Number(n).toLocaleString('es-CL'); }
+function textoCantidad(n, total) {
+  return `${n} ítem${n !== 1 ? 's' : ''} · ${fmtNum(total)} un.`;
+}
+function pillCantidad(item) {
+  const cod = String(item.codigo || '');
+  const safe = cod.replace(/"/g, '');
+  if (item._tipo === 'lic') {
+    if (item._itemsCount == null) return '';
+    const total = item._cantTotal;
+    const txt = total != null ? textoCantidad(item._itemsCount, total) : `${item._itemsCount} ítem${item._itemsCount !== 1 ? 's' : ''}`;
+    return `<span class="pill-items${item._itemsCount > 5 ? ' many' : ''}" title="Ítems distintos · unidades totales pedidas"><i class="ti ti-list" style="font-size:11px"></i> ${txt}</span>`;
+  }
+  const q = qtyCache[cod];
+  if (q) {
+    return `<span class="pill-items${q[0] > 5 ? ' many' : ''}" data-qty="${safe}" title="Ítems distintos · unidades totales pedidas"><i class="ti ti-list" style="font-size:11px"></i> ${textoCantidad(q[0], q[1])}</span>`;
+  }
+  return `<span class="pill-items pendiente" data-qty="${safe}" style="display:none"></span>`;
+}
+let qtyCola = [], qtyEnCola = new Set(), qtyTrabajando = 0, qtyPausaHasta = 0;
+function cargarCantidades(lista) {
+  const nuevos = (lista || []).filter(r => r && r._tipo !== 'lic' && r.codigo && !qtyCache[r.codigo] && !qtyEnCola.has(r.codigo));
+  nuevos.forEach(r => qtyEnCola.add(r.codigo));
+  qtyCola = nuevos.map(r => r.codigo).concat(qtyCola); // lo que estás viendo ahora va primero
+  while (qtyTrabajando < 3 && qtyCola.length) { qtyTrabajando++; procesarCantidad(); }
+}
+async function procesarCantidad() {
+  while (qtyCola.length) {
+    if (Date.now() < qtyPausaHasta) { await new Promise(r => setTimeout(r, qtyPausaHasta - Date.now())); }
+    const cod = qtyCola.shift();
+    try {
+      const res = await fetch(`/api/compra-agil-detalle?codigo=${encodeURIComponent(cod)}`);
+      if (res.status === 429 || res.status === 504) { qtyPausaHasta = Date.now() + 15000; qtyEnCola.delete(cod); continue; }
+      const data = await res.json();
+      const prods = data?.payload?.productos_solicitados;
+      if (Array.isArray(prods)) {
+        const total = prods.reduce((t, p) => t + (Number(p.cantidad) || 0), 0);
+        qtyCache[cod] = [prods.length, total];
+        guardarQtyCache();
+        document.querySelectorAll(`[data-qty="${cod}"]`).forEach(el => {
+          el.className = 'pill-items' + (prods.length > 5 ? ' many' : '');
+          el.style.display = '';
+          el.title = 'Ítems distintos · unidades totales pedidas';
+          el.innerHTML = `<i class="ti ti-list" style="font-size:11px"></i> ${textoCantidad(prods.length, total)}`;
+        });
+      }
+    } catch (e) { /* se reintenta en la próxima búsqueda */ }
+    qtyEnCola.delete(cod);
+  }
+  qtyTrabajando--;
+}
+
 function renderCard(item) {
   const estado = item.estado?.codigo || '';
   const nombre = item.nombre || 'Sin título';
@@ -732,7 +797,7 @@ function renderCard(item) {
         <span class="pill-cat">${catN}</span>
         ${item._kw ? `<span class="pill-kw">kw: ${item._kw}</span>` : ''}
         <span class="pill-cod">${codigo}</span>
-        ${item._tipo === 'lic' && item._itemsCount != null ? `<span class="pill-items${item._itemsCount > 5 ? ' many' : ''}"><i class="ti ti-list" style="font-size:11px"></i> ${item._itemsCount} ítem${item._itemsCount !== 1 ? 's' : ''} distinto${item._itemsCount !== 1 ? 's' : ''}</span>` : ''}
+        ${pillCantidad(item)}
       </div>
       <div class="card-actions">
         <button class="btn-cotiz" onclick="generarCotizacion('${codigo.replace(/'/g,"\\'")}', '${item._tipo === 'lic' ? 'lic' : 'ca'}', event)" title="Generar Cotización Andes Medikeep en Excel">
@@ -857,6 +922,7 @@ function renderVisible() {
       <span class="sort-lbl"><i class="ti ti-arrow-down" style="font-size:11px"></i> ${sortLabel}</span>
     </div>` +
     vis.map(cardFn).join('');
+  if (fuente !== 'lic' && activeCat !== 'post') cargarCantidades(vis);
 }
 
 let barridoId = 0; // la última búsqueda iniciada manda: cancela a la anterior si seguía en curso
@@ -1079,6 +1145,7 @@ async function buscarLicitaciones() {
         _kw: m._kw,
         _tipo: 'lic',
         _itemsCount: d?.Items?.Cantidad ?? (Array.isArray(d?.Items?.Listado) ? d.Items.Listado.length : null),
+        _cantTotal: Array.isArray(d?.Items?.Listado) ? d.Items.Listado.reduce((t, it) => t + (Number(it.Cantidad) || 0), 0) : null,
       });
     } catch (e) {
       detallados.push({
